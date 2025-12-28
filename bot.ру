@@ -1,0 +1,109 @@
+import asyncio
+import sqlite3
+from datetime import datetime
+import os
+
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import Command
+from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+
+# --- БАЗА ---
+conn = sqlite3.connect("clan.db")
+cursor = conn.cursor()
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS stats (
+    user_id INTEGER,
+    date TEXT,
+    clan_points INTEGER,
+    power INTEGER,
+    influence INTEGER
+)
+""")
+conn.commit()
+
+menu = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text="📊 Внести статистику")],
+        [KeyboardButton(text="📈 Мой прогресс")]
+    ],
+    resize_keyboard=True
+)
+
+@dp.message(Command("start"))
+async def start(message: types.Message):
+    await message.answer("Привет! Выбери действие 👇", reply_markup=menu)
+
+user_step = {}
+
+@dp.message(lambda m: m.text == "📊 Внести статистику")
+async def add_stats(message: types.Message):
+    user_step[message.from_user.id] = {"step": 1}
+    await message.answer("Введи очки клана:")
+
+@dp.message(lambda m: m.from_user.id in user_step)
+async def process(message: types.Message):
+    uid = message.from_user.id
+    step = user_step[uid]["step"]
+
+    try:
+        value = int(message.text)
+    except:
+        await message.answer("Нужно число.")
+        return
+
+    if step == 1:
+        user_step[uid]["clan_points"] = value
+        user_step[uid]["step"] = 2
+        await message.answer("Введи силу:")
+    elif step == 2:
+        user_step[uid]["power"] = value
+        user_step[uid]["step"] = 3
+        await message.answer("Введи влияние:")
+    elif step == 3:
+        user_step[uid]["influence"] = value
+
+        cursor.execute(
+            "INSERT INTO stats VALUES (?, ?, ?, ?, ?)",
+            (
+                uid,
+                datetime.now().strftime("%Y-%m-%d %H:%M"),
+                user_step[uid]["clan_points"],
+                user_step[uid]["power"],
+                user_step[uid]["influence"]
+            )
+        )
+        conn.commit()
+        del user_step[uid]
+
+        await message.answer("✅ Статистика сохранена", reply_markup=menu)
+
+@dp.message(lambda m: m.text == "📈 Мой прогресс")
+async def progress(message: types.Message):
+    cursor.execute(
+        "SELECT clan_points, power, influence FROM stats WHERE user_id=? ORDER BY date DESC LIMIT 2",
+        (message.from_user.id,)
+    )
+    rows = cursor.fetchall()
+
+    if len(rows) < 2:
+        await message.answer("Недостаточно данных.")
+        return
+
+    now, prev = rows[0], rows[1]
+    await message.answer(
+        f"📈 Прогресс:\n"
+        f"Очки клана: {now[0]-prev[0]}\n"
+        f"Сила: {now[1]-prev[1]}\n"
+        f"Влияние: {now[2]-prev[2]}"
+    )
+
+async def main():
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
